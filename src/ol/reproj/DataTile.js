@@ -168,6 +168,16 @@ class ReprojDataTile extends DataTile {
     const sourceProj = options.sourceProj;
     const sourceProjExtent = sourceProj.getExtent();
     const sourceTileGridExtent = options.sourceTileGrid.getExtent();
+    const sourceWorldWidth = sourceProj.canWrapX()
+      ? getWidth(sourceProjExtent)
+      : 0;
+    // Tile grids like 179° to 181° also provide the data at -180° to -179°
+    const crossesAntimeridian =
+      !!sourceWorldWidth &&
+      !!sourceTileGridExtent &&
+      getWidth(sourceTileGridExtent) < sourceWorldWidth &&
+      (sourceTileGridExtent[0] < sourceProjExtent[0] ||
+        sourceTileGridExtent[2] > sourceProjExtent[2]);
 
     /**
      * @private
@@ -175,7 +185,9 @@ class ReprojDataTile extends DataTile {
      */
     this.clipExtent_ = sourceProj.canWrapX()
       ? sourceTileGridExtent
-        ? getIntersection(sourceProjExtent, sourceTileGridExtent)
+        ? crossesAntimeridian
+          ? sourceTileGridExtent
+          : getIntersection(sourceProjExtent, sourceTileGridExtent)
         : sourceProjExtent
       : sourceTileGridExtent || null;
 
@@ -236,7 +248,14 @@ class ReprojDataTile extends DataTile {
       sourceProj,
       targetProj,
       limitedTargetExtent,
-      maxSourceExtent || undefined,
+      crossesAntimeridian && maxSourceExtent
+        ? [
+            sourceProjExtent[0],
+            maxSourceExtent[1],
+            sourceProjExtent[2],
+            maxSourceExtent[3],
+          ]
+        : maxSourceExtent || undefined,
       sourceResolution * errorThresholdInPixels,
       targetResolution,
       options.transformMatrix,
@@ -285,7 +304,25 @@ class ReprojDataTile extends DataTile {
         sourceProj,
         true,
       );
+      /** @type {Array<{extent: import("../extent.js").Extent, offset: number}>} */
+      const lookups = [];
       sourceExtents.forEach((extent) => {
+        const offset = worldsAway * worldWidth;
+        lookups.push({extent, offset});
+        if (crossesAntimeridian) {
+          for (const shift of [-worldWidth, worldWidth]) {
+            const shifted = getIntersection(
+              [extent[0] + shift, extent[1], extent[2] + shift, extent[3]],
+              sourceTileGridExtent,
+            );
+            if (getArea(shifted)) {
+              lookups.push({extent: shifted, offset: offset - shift});
+            }
+          }
+        }
+        ++worldsAway;
+      });
+      lookups.forEach(({extent, offset}) => {
         const sourceRange = this.sourceTileGrid_.getTileRangeForExtentAndZ(
           extent,
           this.sourceZ_,
@@ -295,12 +332,10 @@ class ReprojDataTile extends DataTile {
           for (let srcY = sourceRange.minY; srcY <= sourceRange.maxY; srcY++) {
             const tile = getTile(this.sourceZ_, srcX, srcY, this.pixelRatio_);
             if (tile) {
-              const offset = worldsAway * worldWidth;
               this.sourceTiles_.push({tile, offset});
             }
           }
         }
-        ++worldsAway;
       });
 
       if (this.sourceTiles_.length === 0) {

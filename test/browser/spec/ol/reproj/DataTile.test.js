@@ -6,6 +6,7 @@ import WebGLTileLayer from '../../../../../src/ol/layer/WebGLTile.js';
 import {
   addCommon,
   clearAllProjections,
+  fromLonLat,
   get as getProjection,
   transform,
   transformExtent,
@@ -13,7 +14,11 @@ import {
 import {register} from '../../../../../src/ol/proj/proj4.js';
 import ReprojDataTile from '../../../../../src/ol/reproj/DataTile.js';
 import DataTileSource from '../../../../../src/ol/source/DataTile.js';
-import {createXYZ, getForProjection} from '../../../../../src/ol/tilegrid.js';
+import {
+  TileGrid,
+  createXYZ,
+  getForProjection,
+} from '../../../../../src/ol/tilegrid.js';
 
 describe('ol/reproj/DataTile', () => {
   /** @type {Map} */
@@ -386,5 +391,49 @@ describe('ol/reproj/DataTile', () => {
     tile.load();
     await new Promise((resolve) => tile.addEventListener('change', resolve));
     assert.strictEqual(tile.getData().width, tile.getSize()[0]);
+  });
+
+  it('uses the data of tile grids beyond the antimeridian on both sides', async () => {
+    map = new Map({
+      target: target,
+      view: new View({
+        center: fromLonLat([180, 0]),
+        resolution: 8000,
+        multiWorld: true,
+      }),
+    });
+    const tileSize = 256;
+    // The tile left of the antimeridian has the value 1, the one right of it 2
+    const source = new DataTileSource({
+      loader: (z, x, y) => {
+        const data = new Uint8Array(tileSize * tileSize * 4);
+        for (let i = 0; i < data.length; i += 4) {
+          data[i] = x + 1;
+          data[i + 3] = 255;
+        }
+        return data;
+      },
+      transition: 0,
+      projection: 'EPSG:4326',
+      tileGrid: new TileGrid({
+        extent: [170, -10, 190, 10],
+        resolutions: [10 / tileSize],
+        tileSize: tileSize,
+      }),
+      wrapX: true,
+    });
+    const layer = new WebGLTileLayer({source: source});
+    const valueAt = (lon) =>
+      layer.getData(map.getPixelFromCoordinate(fromLonLat([lon, 0])))?.[0];
+
+    map.addLayer(layer);
+    await new Promise((resolve) => map.once('rendercomplete', resolve));
+    assert.strictEqual(valueAt(179.5), 1);
+    assert.strictEqual(valueAt(180.5), 2);
+
+    map.getView().setCenter(fromLonLat([-180, 0]));
+    await new Promise((resolve) => map.once('rendercomplete', resolve));
+    assert.strictEqual(valueAt(-180.5), 1);
+    assert.strictEqual(valueAt(-179.5), 2);
   });
 });
